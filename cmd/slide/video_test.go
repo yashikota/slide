@@ -21,6 +21,10 @@ func TestParseSettings(t *testing.T) {
 	if _, err := parseSettings([]string{"slides.md", "--render-workers", "0"}); err == nil {
 		t.Fatal("render workers must be positive")
 	}
+	parallel, err := parseSettings([]string{"slides.md", "--render-workers", "4"})
+	if err != nil || parallel.RenderWorkers != 4 {
+		t.Fatalf("expected four render workers, got %d: %v", parallel.RenderWorkers, err)
+	}
 }
 
 func TestAssembleAudioKeepsSpeechOffsets(t *testing.T) {
