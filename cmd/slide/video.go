@@ -14,15 +14,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 type renderJob struct {
-	Entry string `json:"entry"`
-	Dir   string `json:"dir"`
-	Lang  string `json:"lang"`
-	Voice string `json:"voice"`
-	FPS   int    `json:"fps"`
-	Width int    `json:"width"`
+	Entry      string `json:"entry"`
+	Dir        string `json:"dir"`
+	Lang       string `json:"lang"`
+	Voice      string `json:"voice"`
+	FPS        int    `json:"fps"`
+	Width      int    `json:"width"`
+	HoldFrames int    `json:"holdFrames"`
+	Silent     bool   `json:"silent"`
 }
 
 type settings struct {
@@ -31,7 +34,6 @@ type settings struct {
 	aoikane string
 	hold    float64
 	tail    float64
-	silent  bool
 }
 
 func parseSettings(args []string) (settings, error) {
@@ -50,7 +52,7 @@ func parseSettings(args []string) (settings, error) {
 	flags.IntVar(&s.Width, "width", 1920, "Output width, in pixels")
 	flags.Float64Var(&s.hold, "hold", 0.8, "Minimum seconds per click state")
 	flags.Float64Var(&s.tail, "tail", 0.25, "Pause in seconds after narration")
-	flags.BoolVar(&s.silent, "silent", false, "Render without calling Aoikane")
+	flags.BoolVar(&s.Silent, "silent", false, "Render without calling Aoikane")
 
 	// flag stops at a positional argument. Resume after the deck so flags can
 	// appear on either side of it.
@@ -88,6 +90,7 @@ func parseSettings(args []string) (settings, error) {
 		math.IsNaN(s.tail) || math.IsInf(s.tail, 0) || s.tail < 0 {
 		return s, errors.New("--hold must be positive and --tail must be non-negative")
 	}
+	s.HoldFrames = max(1, int(math.Ceil(s.hold*float64(s.FPS))))
 	endpoint, err := url.Parse(s.aoikane)
 	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
 		return s, errors.New("--aoikane-url must be an absolute HTTP or HTTPS URL")
@@ -128,18 +131,15 @@ func run(ctx context.Context, args []string) error {
 	if err := os.WriteFile(job, payload, 0600); err != nil {
 		return err
 	}
-	audioPath := filepath.Join(s.Dir, "audio.pcm")
-	audio, err := os.Create(audioPath)
-	if err != nil {
-		return err
-	}
-	renderErr := render(ctx, s, job, audio)
-	closeErr := audio.Close()
-	if err := errors.Join(renderErr, closeErr); err != nil {
+	if err := render(ctx, s, job); err != nil {
 		return err
 	}
 	result, err := readManifest(s.Dir)
 	if err != nil {
+		return err
+	}
+	audioPath := filepath.Join(s.Dir, "audio.pcm")
+	if err := assembleAudio(s, result, audioPath); err != nil {
 		return err
 	}
 	encoded := filepath.Join(s.Dir, "encoded.mp4")
@@ -154,19 +154,25 @@ func run(ctx context.Context, args []string) error {
 	return nil
 }
 
+type speechClip struct {
+	ID   int    `json:"id"`
+	Text string `json:"text"`
+}
+
 type speechRequest struct {
-	Text  string `json:"text"`
-	Voice string `json:"voice"`
+	Voice string       `json:"voice"`
+	Clips []speechClip `json:"clips"`
 }
 
 type speechReply struct {
+	ID     int    `json:"id"`
 	Frames int    `json:"frames,omitempty"`
 	Error  string `json:"error,omitempty"`
 }
 
 const speechPrefix = "slidev-video:speech "
 
-func render(ctx context.Context, s settings, job string, audio io.Writer) error {
+func render(ctx context.Context, s settings, job string) error {
 	root, err := slideRoot()
 	if err != nil {
 		return err
@@ -187,36 +193,75 @@ func render(ctx context.Context, s settings, job string, audio io.Writer) error 
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	protocolErr := serveSpeech(ctx, s, audio, out, in)
+	protocolErr := serveSpeech(ctx, s, out, in)
 	if protocolErr != nil {
 		cancel()
 	}
 	return errors.Join(protocolErr, cmd.Wait())
 }
 
-func serveSpeech(ctx context.Context, s settings, audio io.Writer, out io.Reader, in io.Writer) error {
-	scanner := bufio.NewScanner(out)
-	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+func serveSpeech(ctx context.Context, s settings, out io.Reader, in io.WriteCloser) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	slots := make(chan struct{}, 2)
+	var replyMu sync.Mutex
+	var replyErr error
 	reply := json.NewEncoder(in)
-	for scanner.Scan() {
-		line := scanner.Text()
-		payload, ok := strings.CutPrefix(line, speechPrefix)
-		if !ok {
-			fmt.Fprintln(os.Stderr, line)
-			continue
+
+	scanErr := func() error {
+		reader := bufio.NewReader(out)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}
+			line = strings.TrimRight(line, "\r\n")
+			payload, ok := strings.CutPrefix(line, speechPrefix)
+			if !ok {
+				fmt.Fprintln(os.Stderr, line)
+				continue
+			}
+			var request speechRequest
+			if err := json.Unmarshal([]byte(payload), &request); err != nil {
+				return fmt.Errorf("read renderer speech request: %w", err)
+			}
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			workers.Add(1)
+			go func(request speechRequest) {
+				defer workers.Done()
+				defer func() { <-slots }()
+				for _, clip := range request.Clips {
+					if ctx.Err() != nil {
+						return
+					}
+					frames, err := prepareClip(ctx, s, request.Voice, clip)
+					response := speechReply{ID: clip.ID, Frames: frames}
+					if err != nil {
+						response.Error = err.Error()
+					}
+					replyMu.Lock()
+					err = reply.Encode(response)
+					if err != nil && replyErr == nil {
+						replyErr = fmt.Errorf("reply to renderer: %w", err)
+						cancel()
+						in.Close()
+					}
+					replyMu.Unlock()
+					if err != nil {
+						return
+					}
+				}
+			}(request)
 		}
-		var request speechRequest
-		if err := json.Unmarshal([]byte(payload), &request); err != nil {
-			return fmt.Errorf("read renderer speech request: %w", err)
-		}
-		frames, err := appendSpeech(ctx, s, audio, request)
-		response := speechReply{Frames: frames}
-		if err != nil {
-			response.Error = err.Error()
-		}
-		if err := reply.Encode(response); err != nil {
-			return fmt.Errorf("reply to renderer: %w", err)
-		}
-	}
-	return scanner.Err()
+	}()
+	cancel()
+	workers.Wait()
+	return errors.Join(scanErr, replyErr)
 }

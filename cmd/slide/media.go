@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -30,8 +31,8 @@ func ffmpeg(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-func synthesize(ctx context.Context, endpoint string, request speechRequest) ([]byte, error) {
-	body, err := json.Marshal(map[string]string{"text": request.Text, "voice": request.Voice, "format": "wav"})
+func synthesize(ctx context.Context, endpoint, voice, text string) ([]byte, error) {
+	body, err := json.Marshal(map[string]string{"text": text, "voice": voice, "format": "wav"})
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +51,7 @@ func synthesize(ctx context.Context, endpoint string, request speechRequest) ([]
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		message, _ := io.ReadAll(io.LimitReader(res.Body, 8192))
-		return nil, fmt.Errorf("Aoikane (%s) returned HTTP %d: %s", request.Voice, res.StatusCode, message)
+		return nil, fmt.Errorf("Aoikane (%s) returned HTTP %d: %s", voice, res.StatusCode, message)
 	}
 
 	cmd := ffmpeg(ctx, "-f", "wav", "-i", "pipe:0", "-ar", strconv.Itoa(sampleRate), "-ac", "1", "-f", "s16le", "pipe:1")
@@ -58,14 +59,14 @@ func synthesize(ctx context.Context, endpoint string, request speechRequest) ([]
 	return cmd.Output()
 }
 
-func appendSpeech(ctx context.Context, s settings, audio io.Writer, request speechRequest) (int, error) {
-	var pcm []byte
-	if !s.silent && request.Text != "" {
-		var err error
-		pcm, err = synthesize(ctx, s.aoikane, request)
-		if err != nil {
-			return 0, err
-		}
+func clipPath(dir string, id int) string {
+	return filepath.Join(dir, fmt.Sprintf("speech-%d.pcm", id))
+}
+
+func prepareClip(ctx context.Context, s settings, voice string, clip speechClip) (int, error) {
+	pcm, err := synthesize(ctx, s.aoikane, voice, clip.Text)
+	if err != nil {
+		return 0, err
 	}
 	samplesPerFrame := sampleRate / s.FPS
 	samples := len(pcm) / 2
@@ -73,22 +74,31 @@ func appendSpeech(ctx context.Context, s settings, audio io.Writer, request spee
 	if samples > 0 {
 		paddedSamples += int(math.Round(s.tail * sampleRate))
 	}
-	frames := max(1, int(math.Ceil(s.hold*float64(s.FPS))), (paddedSamples+samplesPerFrame-1)/samplesPerFrame)
-	if _, err := audio.Write(pcm); err != nil {
+	frames := max(s.HoldFrames, (paddedSamples+samplesPerFrame-1)/samplesPerFrame)
+	file, err := os.Create(clipPath(s.Dir, clip.ID))
+	if err != nil {
 		return 0, err
 	}
+	_, err = file.Write(pcm)
+	if err == nil {
+		err = writeSilence(file, int64(frames*samplesPerFrame-samples)*2)
+	}
+	return frames, errors.Join(err, file.Close())
+}
+
+func writeSilence(audio io.Writer, remaining int64) error {
 	var silence [64 << 10]byte
-	for remaining := (frames*samplesPerFrame - samples) * 2; remaining > 0; {
-		written, err := audio.Write(silence[:min(remaining, len(silence))])
+	for remaining > 0 {
+		written, err := audio.Write(silence[:min(remaining, int64(len(silence)))])
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if written == 0 {
-			return 0, io.ErrShortWrite
+			return io.ErrShortWrite
 		}
-		remaining -= written
+		remaining -= int64(written)
 	}
-	return frames, nil
+	return nil
 }
 
 type capture struct {
@@ -96,9 +106,15 @@ type capture struct {
 	Name  string `json:"name"`
 }
 
+type speechOffset struct {
+	ID    int `json:"id"`
+	Frame int `json:"frame"`
+}
+
 type manifest struct {
-	Frames   int       `json:"frames"`
-	Captures []capture `json:"captures"`
+	Speech   []speechOffset `json:"speech"`
+	Frames   int            `json:"frames"`
+	Captures []capture      `json:"captures"`
 }
 
 func readManifest(dir string) (manifest, error) {
@@ -120,6 +136,39 @@ func readManifest(dir string) (manifest, error) {
 		}
 	}
 	return result, nil
+}
+
+func assembleAudio(s settings, result manifest, path string) (err error) {
+	audio, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, audio.Close()) }()
+	bytesPerFrame := int64(sampleRate / s.FPS * 2)
+	var position int64
+	for _, clip := range result.Speech {
+		offset := int64(clip.Frame) * bytesPerFrame
+		if clip.ID < 0 || offset < position || clip.Frame >= result.Frames {
+			return fmt.Errorf("renderer returned an invalid speech offset at frame %d", clip.Frame)
+		}
+		if err := writeSilence(audio, offset-position); err != nil {
+			return err
+		}
+		file, err := os.Open(clipPath(s.Dir, clip.ID))
+		if err != nil {
+			return err
+		}
+		size, err := io.Copy(audio, file)
+		if err := errors.Join(err, file.Close()); err != nil {
+			return err
+		}
+		position = offset + size
+	}
+	end := int64(result.Frames) * bytesPerFrame
+	if position > end {
+		return fmt.Errorf("narration exceeds the rendered duration")
+	}
+	return writeSilence(audio, end-position)
 }
 
 func encode(ctx context.Context, s settings, result manifest, audio, output string) error {
