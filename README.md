@@ -18,7 +18,7 @@ pnpm exec playwright-chromium install chromium
 aoikane serve --listen 127.0.0.1:8080
 ```
 
-[Aoikane](https://github.com/a-kaibu/aoikane)と、`libx264`付きのFFmpegをPATHに追加する。英語を使う場合はAoikaneのリポジトリで `python scripts/prepare-english.py` を実行し、用意したディレクトリを `aoikane serve --english-assets /path/to/aoikane/assets/english` に渡す。Aoikaneは描画中も起動したままにする。
+Go 1.22以降、[Aoikane](https://github.com/a-kaibu/aoikane)、`libx264`付きのFFmpegをPATHに追加する。`pnpm video` はGoのCLIを実行する。CLIがAoikaneとFFmpegを呼び出し、Slidevの描画をNode.jsとChromiumで行う。英語を使う場合はAoikaneのリポジトリで `python scripts/prepare-english.py` を実行し、用意したディレクトリを `aoikane serve --english-assets /path/to/aoikane/assets/english` に渡す。Aoikaneは描画中も起動したままにする。
 
 ```sh
 pnpm video example.md -o talk-ja.mp4
