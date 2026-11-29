@@ -14,8 +14,8 @@ import (
 const usage = `Usage: slide <command> [options]
 
 Commands:
-  video <deck.md>   Generate an MP4 with optional narration
-  export [deck.md]  Export PDF (default), PNG, PPTX or Markdown with Slidev`
+  export [deck.md]          Export PDF (default), PNG, PPTX or Markdown
+  export --video <deck.md>  Generate <deck>.mp4 with optional narration`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -35,15 +35,22 @@ func runCommand(ctx context.Context, args []string) error {
 	case "help", "-h", "--help":
 		fmt.Println(usage)
 		return nil
-	case "video":
-		return run(ctx, args[1:])
 	case "export":
+		args := args[1:]
+		for index, arg := range args {
+			if arg == "--" {
+				break
+			}
+			if arg == "--video" {
+				return run(ctx, append(args[:index:index], args[index+1:]...))
+			}
+		}
 		root, err := slideRoot()
 		if err != nil {
 			return err
 		}
 		entry := filepath.Join(root, "node_modules", "@slidev", "cli", "bin", "slidev.mjs")
-		cmd := exec.CommandContext(ctx, "node", append([]string{entry, "export"}, args[1:]...)...)
+		cmd := exec.CommandContext(ctx, "node", append([]string{entry, "export"}, args...)...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return cmd.Run()
 	default:

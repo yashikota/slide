@@ -11,7 +11,7 @@ test('package metadata defines the kota Slidev theme', async () => {
   assert.equal(pkg.type, 'module')
   assert.deepEqual(pkg.keywords, ['slidev-theme', 'slidev'])
   assert.match(pkg.engines.slidev, /^>=53/)
-  assert.deepEqual(Object.keys(pkg.scripts).sort(), ['build', 'build:pages', 'dev', 'export', 'screenshot', 'slide', 'test', 'video'])
+  assert.deepEqual(Object.keys(pkg.scripts).sort(), ['build', 'build:pages', 'dev', 'export', 'screenshot', 'slide', 'test'])
   assert.ok(pkg.dependencies.budoux)
 })
 
