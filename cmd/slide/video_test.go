@@ -2,8 +2,8 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -20,20 +20,40 @@ func TestParseSettings(t *testing.T) {
 	}
 }
 
-func TestSpeechProtocolPadsToWholeFrames(t *testing.T) {
-	s, err := parseSettings([]string{"slides.md", "--silent", "--hold", "0.61", "--fps", "24"})
+func TestAssembleAudioKeepsSpeechOffsets(t *testing.T) {
+	s, err := parseSettings([]string{"slides.md", "--hold", "0.61", "--fps", "24"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pcm, reply bytes.Buffer
-	input := strings.NewReader(speechPrefix + `{"text":"Example","voice":"en-alba"}` + "\n")
-	if err := serveSpeech(context.Background(), s, &pcm, input, &reply); err != nil {
+	if s.HoldFrames != 15 {
+		t.Fatalf("minimum hold is %d frames, want 15", s.HoldFrames)
+	}
+	s.Dir = t.TempDir()
+	bytesPerFrame := sampleRate / s.FPS * 2
+	first := bytes.Repeat([]byte{1}, bytesPerFrame)
+	second := bytes.Repeat([]byte{2}, bytesPerFrame)
+	if err := os.WriteFile(clipPath(s.Dir, 1), second, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := reply.String(); got != "{\"frames\":15}\n" {
-		t.Fatalf("unexpected reply: %s", got)
+	if err := os.WriteFile(clipPath(s.Dir, 0), first, 0600); err != nil {
+		t.Fatal(err)
 	}
-	if got := pcm.Len(); got != 15*(sampleRate/24)*2 {
-		t.Fatalf("unexpected PCM size: %d", got)
+	result := manifest{
+		Frames: 6,
+		Speech: []speechOffset{{ID: 0, Frame: 1}, {ID: 1, Frame: 3}},
+	}
+	output := filepath.Join(s.Dir, "audio.pcm")
+	if err := assembleAudio(s, result, output); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]byte, result.Frames*bytesPerFrame)
+	copy(want[bytesPerFrame:], first)
+	copy(want[3*bytesPerFrame:], second)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("PCM differs from the expected speech and silence at frame offsets (length %d, want %d)", len(got), len(want))
 	}
 }

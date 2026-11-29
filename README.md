@@ -52,6 +52,8 @@ pnpm slide export --video ../carelab/mtg/YYMMDD-XXX/slide-ja.md
 
 読み上げと余韻の合計から各クリックの表示時間を決める。無音のクリックも `--hold` で指定した秒数は表示する。既定では30 fps、横1920 px、最短0.8秒、読み上げ後の余韻0.25秒。動画のオプションは `pnpm slide export --video --help` で確認できる。
 
+描画中に後続2枚までの読み上げを先行準備し、最大2枚分を同時に合成する。ページ遷移や動画全体の時刻を使うタイマーを維持するため、描画は1つのChromiumページでスライド順に進める。
+
 Chromiumで通常のスライド表示を開き、`v-click`やページ遷移を進める。CSS・Web Animations、インラインSVGのSMIL、読み込み可能なGIF画像、再生中またはautoplayの動画要素は動画の時刻に合わせて描画する。埋め込み動画の映像を取り込み、音声トラックにはAoikaneの読み上げを使う。
 
 原稿に `v-motion` があるページでは、全フレームでタイマーと `requestAnimationFrame` を進める。CanvasやVue部品内の独自アニメーションにも同じ処理を適用するには、ページに `video-motion: true` を置く。Vue部品から動画の経過時間を直接使う場合は、`window` の `slidev-video-time` イベントの `detail` でミリ秒を読める。外部iframe、CSS背景のアニメーションGIF、外部入力に依存するアニメーションは対応範囲外。静止区間では画像を再利用するので、読み上げと同じ長さだけブラウザーを動かす必要はない。
