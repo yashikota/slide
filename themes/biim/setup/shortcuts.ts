@@ -1,5 +1,7 @@
-export default (nav, base) => [
-  ...base,
-  // Home で最初のページ(クリックも 0 に戻す)
-  { name: 'first_page', key: 'home', fn: () => nav.go(1, 0) },
+import type { NavOperations, ShortcutOptions } from '@slidev/types'
+import configureArrowNavigation from './arrow-navigation'
+
+export default (nav: NavOperations, base: ShortcutOptions[]): ShortcutOptions[] => [
+  ...configureArrowNavigation(nav, base),
+  { name: 'first_page', key: 'home', fn: () => nav.goFirst() },
 ]
