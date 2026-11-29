@@ -1,6 +1,6 @@
-# slide-theme
+# slide
 
-技術発表向けの [Slidev](https://sli.dev)テーマ `slidev-theme-kota`。`##` の見出しと本文と読み上げ原稿だけで書いたMarkdownを、そのまま発表資料の見た目にする。
+[Slidev](https://sli.dev)のKota・Biimテーマと、読み上げ付きMP4を生成するCLI。`slidev-theme-kota`は従来どおりGitHubから導入できる。
 
 - フォントは同梱のUDEV Gothic (SIL OFL 1.1)。Google Fontsを参照しない
 - 本文が収まらないページは文字サイズを自動で縮小する。タイトルの大きさは固定
@@ -8,7 +8,55 @@
 - 表紙以外にページ番号と、最終ページまでの進み具合を示す下部の進捗バーを表示する
 - 数式はKaTeX (`$...$` / `$$...$$`)
 
-公開example: https://yashikota.github.io/slide-theme/ (原稿は [`example.md`](./example.md))
+公開example: https://yashikota.github.io/slide/ (原稿は [`example.md`](./example.md))
+
+## SlidevからMP4を作る
+
+```sh
+pnpm install
+pnpm exec playwright-chromium install chromium
+aoikane serve --listen 127.0.0.1:8080
+```
+
+[Aoikane](https://github.com/a-kaibu/aoikane)と、`libx264`付きのFFmpegをPATHに追加する。英語を使う場合はAoikaneのリポジトリで `python scripts/prepare-english.py` を実行し、用意したディレクトリを `aoikane serve --english-assets /path/to/aoikane/assets/english` に渡す。Aoikaneは描画中も起動したままにする。
+
+```sh
+pnpm video example.md -o talk-ja.mp4
+pnpm video examples/biim.md --lang en -o talk-en.mp4
+pnpm video ../carelab/mtg/YYMMDD-XXX/slide-ja.md --theme biim -o talk-biim.mp4
+```
+
+言語はfrontmatterの `lang: ja` / `lang: en` から読み取る。既定の声は日本語が `aoi`、英語が `en-alba`。`--voice akane` などで変更できる。Aoikaneを別ポートで起動した場合は `--aoikane-url` を指定する。認証を有効にした場合は `AOIKANE_TOKEN` を設定する。`--silent` では音声合成をスキップする。
+
+各スライド末尾のノートを読み上げる。クリックと読み上げを同期するには、対応するクリックの前に `[click]`、`[click:3]`、`[click+2]` を置く。Kotaではマーカーまでの複数行を同じ区間で読む。Biimではマーカーのない新しい行も1クリックとして扱い、その行をセリフ欄に表示する。
+
+```md
+<!--
+まず、処理の入力を説明します。
+[click] ここで結果の図を表示します。
+-->
+```
+
+読み上げと余韻の合計から各クリックの表示時間を決める。無音のクリックも `--hold` で指定した秒数は表示する。既定では30 fps、横1920 px、最短0.8秒、読み上げ後の余韻0.25秒。全オプションは `pnpm video --help` で確認できる。
+
+Chromiumで通常のスライド表示を開き、`v-click`やページ遷移を進める。CSS・Web Animations、インラインSVGのSMIL、読み込み可能なGIF画像、再生中またはautoplayの動画要素は動画の時刻に合わせて描画する。埋め込み動画の映像を取り込み、音声トラックにはAoikaneの読み上げを使う。
+
+原稿に `v-motion` があるページでは、全フレームでタイマーと `requestAnimationFrame` を進める。CanvasやVue部品内の独自アニメーションにも同じ処理を適用するには、ページに `video-motion: true` を置く。Vue部品から動画の経過時間を直接使う場合は、`window` の `slidev-video-time` イベントの `detail` でミリ秒を読める。外部iframe、CSS背景のアニメーションGIF、外部入力に依存するアニメーションは対応範囲外。静止区間では画像を再利用するので、読み上げと同じ長さだけブラウザーを動かす必要はない。
+
+## テーマを選ぶ
+
+| テーマ | リポジトリの `examples/` 直下に置いた原稿のfrontmatter | 動画での指定 |
+| --- | --- | --- |
+| Kota | `theme: ../` | `--theme kota` |
+| Biim | `theme: ../themes/biim` | `--theme biim` |
+
+テーマの相対パスは原稿の場所を基準にする。既存のプロジェクトでインストール済みのKotaテーマを使う場合は、従来の `theme: kota` を使える。
+
+```sh
+pnpm exec slidev examples/biim.md
+```
+
+Biimには本文、タイトル、セリフ、アイコン、スプリット表、タイマーの枠がある。frontmatterの `title` と `genre` は右下、各ページの `est` (秒数または `m:ss`) はスプリット表に表示する。プレビューでは `s` でタイマーを開始・停止し、停止中に `r` でリセットする。MP4では動画の経過時間でタイマーとスプリットを進める。移植元は [biim-slide](https://github.com/yashikota/biim-slide)。[MITライセンス](./themes/biim/LICENSE)を同梱している。
 
 ## 使い方
 
@@ -17,13 +65,13 @@
 Slidev本体とテーマをdevDependenciesに入れる。テーマはGitHubから直接取り込む。
 
 ```bash
-pnpm add -D @slidev/cli playwright-chromium github:yashikota/slide-theme
+pnpm add -D @slidev/cli playwright-chromium github:yashikota/slide
 ```
 
 更新を固定したい場合はコミットを指定する。
 
 ```bash
-pnpm add -D github:yashikota/slide-theme#<commit>
+pnpm add -D github:yashikota/slide#<commit>
 ```
 
 `package.json` の最小構成は次のとおり。`playwright-chromium` はPDFやPNGの出力に使う。
@@ -38,7 +86,7 @@ pnpm add -D github:yashikota/slide-theme#<commit>
   "devDependencies": {
     "@slidev/cli": "^53.0.0",
     "playwright-chromium": "^1.64.0",
-    "slidev-theme-kota": "github:yashikota/slide-theme"
+    "slidev-theme-kota": "github:yashikota/slide"
   }
 }
 ```

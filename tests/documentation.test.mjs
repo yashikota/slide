@@ -19,7 +19,7 @@ test('example deck exercises cover, table, math, references and auto fit', async
 test('README explains installation, frontmatter, customization and the font license', async () => {
   const readme = await readThemeFile('README.md')
 
-  assert.match(readme, /pnpm add -D github:yashikota\/slide-theme/)
+  assert.match(readme, /pnpm add -D github:yashikota\/slide#/)
   assert.match(readme, /theme:\s*kota/)
   assert.match(readme, /--kota-accent/)
   assert.match(readme, /style\.css/)

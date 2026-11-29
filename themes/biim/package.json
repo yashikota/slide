@@ -1,0 +1,13 @@
+{
+  "name": "slidev-theme-biim",
+  "type": "module",
+  "private": true,
+  "slidev": {
+    "defaults": {
+      "colorSchema": "light",
+      "aspectRatio": "980/552",
+      "canvasWidth": 980,
+      "fonts": { "provider": "none", "mono": "monospace" }
+    }
+  }
+}

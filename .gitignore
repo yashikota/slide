@@ -3,3 +3,4 @@ dist
 /example-export/
 /example-export.pdf
 .DS_Store
+/.slidev-video-*/

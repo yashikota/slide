@@ -4,7 +4,7 @@
   "description": "研究進捗報告向けの Slidev テーマ。UDEV Gothic、本文の自動縮小、BudouX の日本語改行、ページ番号と進捗バーを備える。",
   "private": true,
   "type": "module",
-  "repository": "github:yashikota/slide-theme",
+  "repository": "github:yashikota/slide",
   "keywords": [
     "slidev-theme",
     "slidev"
@@ -19,6 +19,7 @@
     "dev": "slidev example.md --open",
     "export": "slidev export example.md",
     "screenshot": "slidev export example.md --format png",
+    "video": "node scripts/video/index.mjs",
     "test": "node --test"
   },
   "slidev": {
