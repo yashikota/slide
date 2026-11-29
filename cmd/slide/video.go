@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
 )
@@ -35,20 +34,11 @@ type settings struct {
 	silent  bool
 }
 
-func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-}
-
 func parseSettings(args []string) (settings, error) {
 	var s settings
 	flags := flag.NewFlagSet("slidev-video", flag.ContinueOnError)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: pnpm video <deck.md> [options]")
+		fmt.Fprintln(flags.Output(), "Usage: slide video <deck.md> [options]")
 		flags.PrintDefaults()
 	}
 	flags.StringVar(&s.output, "output", "", "MP4 destination (default: <deck>.mp4)")
@@ -78,7 +68,7 @@ func parseSettings(args []string) (settings, error) {
 		s.Entry, args = rest[0], rest[1:]
 	}
 	if !strings.EqualFold(filepath.Ext(s.Entry), ".md") {
-		return s, errors.New("specify one Markdown deck (.md). See pnpm video --help")
+		return s, errors.New("specify one Markdown deck (.md). See slide video --help")
 	}
 	if s.output == "" {
 		s.output = strings.TrimSuffix(s.Entry, filepath.Ext(s.Entry)) + ".mp4"
@@ -177,9 +167,13 @@ type speechReply struct {
 const speechPrefix = "slidev-video:speech "
 
 func render(ctx context.Context, s settings, job string, audio io.Writer) error {
+	root, err := slideRoot()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", filepath.Join("scripts", "video", "index.mjs"), job)
+	cmd := exec.CommandContext(ctx, "node", filepath.Join(root, "scripts", "video", "index.mjs"), job)
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {

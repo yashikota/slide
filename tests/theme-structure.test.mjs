@@ -11,7 +11,7 @@ test('package metadata defines the kota Slidev theme', async () => {
   assert.equal(pkg.type, 'module')
   assert.deepEqual(pkg.keywords, ['slidev-theme', 'slidev'])
   assert.match(pkg.engines.slidev, /^>=53/)
-  assert.deepEqual(Object.keys(pkg.scripts).sort(), ['build', 'dev', 'export', 'screenshot', 'test', 'video'])
+  assert.deepEqual(Object.keys(pkg.scripts).sort(), ['build', 'build:pages', 'dev', 'export', 'screenshot', 'slide', 'test', 'video'])
   assert.ok(pkg.dependencies.budoux)
 })
 
@@ -43,12 +43,19 @@ test('theme entry points and bundled fonts exist', async () => {
   await Promise.all(requiredPaths.map(path => access(new URL(path, root))))
 })
 
-test('GitHub Pages workflow tests and builds the example with a repository base path', async () => {
+test('GitHub Pages workflow tests and builds both examples with a repository base path', async () => {
   const workflow = await readThemeFile('.github/workflows/pages.yml')
 
   assert.match(workflow, /branches:\s*\n\s+- main/)
   assert.match(workflow, /pnpm test/)
-  assert.match(workflow, /slidev build example\.md --base/)
+  assert.match(workflow, /pnpm build:pages/)
   assert.match(workflow, /github\.event\.repository\.name/)
   assert.match(workflow, /actions\/deploy-pages@v4/)
+
+  const build = await readThemeFile('scripts/build-pages.mjs')
+  const index = await readThemeFile('examples/index.html')
+  assert.match(build, /'kota', 'example\.md'/)
+  assert.match(build, /'biim', 'examples\/biim\.md'/)
+  assert.match(index, /href="\.\/kota\/"/)
+  assert.match(index, /href="\.\/biim\/"/)
 })

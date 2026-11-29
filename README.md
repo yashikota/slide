@@ -8,23 +8,36 @@
 - 表紙以外にページ番号と、最終ページまでの進み具合を示す下部の進捗バーを表示する
 - 数式はKaTeX (`$...$` / `$$...$$`)
 
-公開example: https://yashikota.github.io/slide/ (原稿は [`example.md`](./example.md))
+公開サンプルは [Slidev サンプル](https://yashikota.github.io/slide/) から選べる。原稿はKotaが [`example.md`](./example.md)、Biimが [`examples/biim.md`](./examples/biim.md)。
 
-## SlidevからMP4を作る
+## CLI
 
 ```sh
 pnpm install
 pnpm exec playwright-chromium install chromium
+pnpm slide export example.md --output research.pdf
+pnpm slide export examples/biim.md --format png --output biim-frames
+```
+
+`slide export` の既定はPDF。PNG、PPTX、編集可能なPPTX、Markdownも `--format` で選べる。PDFのページ範囲は `--per-slide --range 1,3-4` で指定できる。詳しくは `pnpm slide export --help` を参照。
+
+CLIにはGo 1.22以降、Node.js、Chromiumが必要。チェックアウトのルートで `go build ./cmd/slide` を実行すると、`slide` バイナリを作成できる。バイナリをチェックアウトの外に置く場合は、依存関係をインストール済みのチェックアウトを `SLIDE_HOME` に指定する。
+
+## SlidevからMP4を作る
+
+```sh
 aoikane serve --listen 127.0.0.1:8080
 ```
 
-Go 1.22以降、[Aoikane](https://github.com/a-kaibu/aoikane)、`libx264`付きのFFmpegをPATHに追加する。`pnpm video` はGoのCLIを実行する。CLIがAoikaneとFFmpegを呼び出し、Slidevの描画をNode.jsとChromiumで行う。英語を使う場合はAoikaneのリポジトリで `python scripts/prepare-english.py` を実行し、用意したディレクトリを `aoikane serve --english-assets /path/to/aoikane/assets/english` に渡す。Aoikaneは描画中も起動したままにする。
+MP4の生成には[Aoikane](https://github.com/a-kaibu/aoikane)と`libx264`付きのFFmpegを使う。英語を使う場合はAoikaneのリポジトリで `python scripts/prepare-english.py` を実行し、用意したディレクトリを `aoikane serve --english-assets /path/to/aoikane/assets/english` に渡す。Aoikaneは描画中も起動したままにする。
 
 ```sh
-pnpm video example.md -o talk-ja.mp4
-pnpm video examples/biim.md -o talk-en.mp4
-pnpm video ../carelab/mtg/YYMMDD-XXX/slide-ja.md -o research.mp4
+pnpm slide video example.md -o talk-ja.mp4
+pnpm slide video examples/biim.md -o talk-en.mp4
+pnpm slide video ../carelab/mtg/YYMMDD-XXX/slide-ja.md -o research.mp4
 ```
+
+`pnpm video` も `pnpm slide video` と同じように使える。
 
 言語はfrontmatterの `lang: ja` / `lang: en` から読み取る。既定の声は日本語が `aoi`、英語が `en-alba`。`--voice akane` などで変更できる。Aoikaneを別ポートで起動した場合は `--aoikane-url` を指定する。認証を有効にした場合は `AOIKANE_TOKEN` を設定する。`--silent` では音声合成をスキップする。
 

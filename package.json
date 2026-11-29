@@ -19,7 +19,9 @@
     "dev": "slidev example.md --open",
     "export": "slidev export example.md",
     "screenshot": "slidev export example.md --format png",
-    "video": "go run ./cmd/slidev-video",
+    "slide": "go run ./cmd/slide",
+    "video": "go run ./cmd/slide video",
+    "build:pages": "node scripts/build-pages.mjs",
     "test": "node --test"
   },
   "slidev": {

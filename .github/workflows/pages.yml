@@ -1,4 +1,4 @@
-name: Deploy example to GitHub Pages
+name: Deploy examples to GitHub Pages
 
 on:
   push:
@@ -37,8 +37,8 @@ jobs:
       - name: Test theme
         run: pnpm test
 
-      - name: Build example
-        run: pnpm exec slidev build example.md --base "/${{ github.event.repository.name }}/"
+      - name: Build examples
+        run: pnpm build:pages "/${{ github.event.repository.name }}/"
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
