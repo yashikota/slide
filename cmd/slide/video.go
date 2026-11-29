@@ -38,7 +38,7 @@ func parseSettings(args []string) (settings, error) {
 	var s settings
 	flags := flag.NewFlagSet("slidev-video", flag.ContinueOnError)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: slide video <deck.md> [options]")
+		fmt.Fprintln(flags.Output(), "Usage: slide export --video <deck.md> [options]")
 		flags.PrintDefaults()
 	}
 	flags.StringVar(&s.output, "output", "", "MP4 destination (default: <deck>.mp4)")
@@ -68,7 +68,7 @@ func parseSettings(args []string) (settings, error) {
 		s.Entry, args = rest[0], rest[1:]
 	}
 	if !strings.EqualFold(filepath.Ext(s.Entry), ".md") {
-		return s, errors.New("specify one Markdown deck (.md). See slide video --help")
+		return s, errors.New("specify one Markdown deck (.md). See slide export --video --help")
 	}
 	if s.output == "" {
 		s.output = strings.TrimSuffix(s.Entry, filepath.Ext(s.Entry)) + ".mp4"

@@ -20,7 +20,6 @@
     "export": "slidev export example.md",
     "screenshot": "slidev export example.md --format png",
     "slide": "go run ./cmd/slide",
-    "video": "go run ./cmd/slide video",
     "build:pages": "node scripts/build-pages.mjs",
     "test": "node --test"
   },

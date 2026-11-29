@@ -32,12 +32,12 @@ aoikane serve --listen 127.0.0.1:8080
 MP4の生成には[Aoikane](https://github.com/a-kaibu/aoikane)と`libx264`付きのFFmpegを使う。英語を使う場合はAoikaneのリポジトリで `python scripts/prepare-english.py` を実行し、用意したディレクトリを `aoikane serve --english-assets /path/to/aoikane/assets/english` に渡す。Aoikaneは描画中も起動したままにする。
 
 ```sh
-pnpm slide video example.md -o talk-ja.mp4
-pnpm slide video examples/biim.md -o talk-en.mp4
-pnpm slide video ../carelab/mtg/YYMMDD-XXX/slide-ja.md -o research.mp4
+pnpm slide export --video example.md -o talk-ja.mp4
+pnpm slide export --video examples/biim.md -o talk-en.mp4
+pnpm slide export --video ../carelab/mtg/YYMMDD-XXX/slide-ja.md
 ```
 
-`pnpm video` も `pnpm slide video` と同じように使える。
+`-o` を省略すると、原稿と同じディレクトリに同名のMP4を出力する。最後の例では `slide-ja.md` と同じ場所に `slide-ja.mp4` を作る。
 
 言語はfrontmatterの `lang: ja` / `lang: en` から読み取る。既定の声は日本語が `aoi`、英語が `en-alba`。`--voice akane` などで変更できる。Aoikaneを別ポートで起動した場合は `--aoikane-url` を指定する。認証を有効にした場合は `AOIKANE_TOKEN` を設定する。`--silent` では音声合成をスキップする。
 
@@ -50,7 +50,7 @@ pnpm slide video ../carelab/mtg/YYMMDD-XXX/slide-ja.md -o research.mp4
 -->
 ```
 
-読み上げと余韻の合計から各クリックの表示時間を決める。無音のクリックも `--hold` で指定した秒数は表示する。既定では30 fps、横1920 px、最短0.8秒、読み上げ後の余韻0.25秒。全オプションは `pnpm video --help` で確認できる。
+読み上げと余韻の合計から各クリックの表示時間を決める。無音のクリックも `--hold` で指定した秒数は表示する。既定では30 fps、横1920 px、最短0.8秒、読み上げ後の余韻0.25秒。動画のオプションは `pnpm slide export --video --help` で確認できる。
 
 Chromiumで通常のスライド表示を開き、`v-click`やページ遷移を進める。CSS・Web Animations、インラインSVGのSMIL、読み込み可能なGIF画像、再生中またはautoplayの動画要素は動画の時刻に合わせて描画する。埋め込み動画の映像を取り込み、音声トラックにはAoikaneの読み上げを使う。
 
