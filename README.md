@@ -54,6 +54,8 @@ pnpm slide export --video ../carelab/mtg/YYMMDD-XXX/slide-ja.md
 
 描画中に後続2枚までの読み上げを先行準備し、最大2枚分を同時に合成する。ページ遷移や動画全体の時刻を使うタイマーを維持するため、描画は1つのChromiumページでスライド順に進める。
 
+試験的に `--render-workers 2` を指定すると、独立したChromiumページでスライドを並列描画する。各ページで直前のスライドを再現してページ遷移を描画し、Biimのタイマーとスプリットには動画全体の時刻を使う。独自のVue部品などにスライド間で共有する状態がある場合は、既定の `--render-workers 1` を使う。
+
 Chromiumで通常のスライド表示を開き、`v-click`やページ遷移を進める。CSS・Web Animations、インラインSVGのSMIL、読み込み可能なGIF画像、再生中またはautoplayの動画要素は動画の時刻に合わせて描画する。埋め込み動画の映像を取り込み、音声トラックにはAoikaneの読み上げを使う。
 
 原稿に `v-motion` があるページでは、全フレームでタイマーと `requestAnimationFrame` を進める。CanvasやVue部品内の独自アニメーションにも同じ処理を適用するには、ページに `video-motion: true` を置く。Vue部品から動画の経過時間を直接使う場合は、`window` の `slidev-video-time` イベントの `detail` でミリ秒を読める。外部iframe、CSS背景のアニメーションGIF、外部入力に依存するアニメーションは対応範囲外。静止区間では画像を再利用するので、読み上げと同じ長さだけブラウザーを動かす必要はない。

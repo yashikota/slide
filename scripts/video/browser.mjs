@@ -6,7 +6,18 @@ export async function openBrowser(server, width, height) {
     args: ['--disable-features=PaintHolding'],
   })
   try {
-    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 })
+    return { browser, ...await openPage(browser, server, width, height, 1) }
+  }
+  catch (error) {
+    await browser.close()
+    throw error
+  }
+}
+
+export async function openPage(browser, server, width, height, slide) {
+  // Playwright's mocked clock is shared by every page in a context.
+  const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 })
+  try {
     const cdp = await page.context().newCDPSession(page)
     await cdp.send('Animation.enable')
     await cdp.send('Animation.setPlaybackRate', { playbackRate: 0 })
@@ -15,15 +26,15 @@ export async function openBrowser(server, width, height) {
     await page.clock.install()
     await page.addInitScript(installCapture)
     const url = server.resolvedUrls.local[0]
-    await page.goto(new URL('1?embedded=true', url).href, { waitUntil: 'load', timeout: 120_000 })
+    await page.goto(new URL(`${slide}?embedded=true`, url).href, { waitUntil: 'load', timeout: 120_000 })
     await page.waitForFunction(() => !!window.__slidev__?.nav, undefined, { polling: 50, timeout: 30_000 })
-    await prepare(page, 1)
+    await prepare(page, slide)
     const now = await page.evaluate(() => Date.now())
     await page.clock.pauseAt(new Date(now + 75))
-    return { browser, page, cdp }
+    return { page, cdp }
   }
   catch (error) {
-    await browser.close()
+    await page.close()
     throw error
   }
 }
@@ -66,11 +77,28 @@ export async function go(page, slide, click, milliseconds, pageChanged) {
   await setTime(page, milliseconds)
 }
 
-export async function setTime(page, milliseconds) {
-  return page.evaluate(ms => {
-    window.dispatchEvent(new CustomEvent('slidev-video-time', { detail: ms }))
-    return window.slidevVideo.sample(ms)
-  }, milliseconds)
+export async function setTime(page, milliseconds, keepTimerMoving = true) {
+  return page.evaluate(({ milliseconds, keepTimerMoving }) => {
+    window.dispatchEvent(new CustomEvent('slidev-video-time', { detail: milliseconds }))
+    return window.slidevVideo.sample(milliseconds, keepTimerMoving)
+  }, { milliseconds, keepTimerMoving })
+}
+
+export async function captureInterval({ page, cdp }, start, end, motion, roundTime, capture) {
+  for (let frame = start; frame < end; frame++) {
+    const moving = await setTime(page, roundTime(frame), !!capture)
+    if (capture) {
+      const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
+      await capture(frame, data)
+    }
+    if (!moving && !motion) {
+      const remaining = roundTime(end) - roundTime(frame)
+      if (remaining > 0)
+        await page.clock.fastForward(remaining)
+      break
+    }
+    await page.clock.runFor(roundTime(frame + 1) - roundTime(frame))
+  }
 }
 
 function installCapture() {
@@ -112,7 +140,7 @@ function installCapture() {
   window.slidevVideo = {
     pending: null,
     error: null,
-    async sample(time) {
+    async sample(time, keepTimerMoving) {
       let moving = false
       for (const item of document.getAnimations()) {
         let state = animations.get(item)
@@ -217,7 +245,7 @@ function installCapture() {
         }
         moving ||= video.loop || elapsed < video.duration
       }))
-      return moving || !!document.querySelector('.biim-timer')
+      return moving || (keepTimerMoving && !!document.querySelector('.biim-timer'))
     },
   }
 }

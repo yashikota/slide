@@ -18,14 +18,15 @@ import (
 )
 
 type renderJob struct {
-	Entry      string `json:"entry"`
-	Dir        string `json:"dir"`
-	Lang       string `json:"lang"`
-	Voice      string `json:"voice"`
-	FPS        int    `json:"fps"`
-	Width      int    `json:"width"`
-	HoldFrames int    `json:"holdFrames"`
-	Silent     bool   `json:"silent"`
+	Entry         string `json:"entry"`
+	Dir           string `json:"dir"`
+	Lang          string `json:"lang"`
+	Voice         string `json:"voice"`
+	FPS           int    `json:"fps"`
+	Width         int    `json:"width"`
+	HoldFrames    int    `json:"holdFrames"`
+	Silent        bool   `json:"silent"`
+	RenderWorkers int    `json:"renderWorkers"`
 }
 
 type settings struct {
@@ -53,6 +54,7 @@ func parseSettings(args []string) (settings, error) {
 	flags.Float64Var(&s.hold, "hold", 0.8, "Minimum seconds per click state")
 	flags.Float64Var(&s.tail, "tail", 0.25, "Pause in seconds after narration")
 	flags.BoolVar(&s.Silent, "silent", false, "Render without calling Aoikane")
+	flags.IntVar(&s.RenderWorkers, "render-workers", 1, "Experimental Chromium render workers (1–8)")
 
 	// flag stops at a positional argument. Resume after the deck so flags can
 	// appear on either side of it.
@@ -85,6 +87,9 @@ func parseSettings(args []string) (settings, error) {
 	}
 	if s.Width < 2 || s.Width%2 != 0 {
 		return s, errors.New("--width must be a positive even integer")
+	}
+	if s.RenderWorkers < 1 || s.RenderWorkers > 8 {
+		return s, errors.New("--render-workers must be between 1 and 8")
 	}
 	if math.IsNaN(s.hold) || math.IsInf(s.hold, 0) || s.hold <= 0 ||
 		math.IsNaN(s.tail) || math.IsInf(s.tail, 0) || s.tail < 0 {

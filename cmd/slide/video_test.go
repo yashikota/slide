@@ -12,11 +12,14 @@ func TestParseSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Entry != "slides.md" || s.Lang != "en" || s.FPS != 24 || s.output != "talk.mp4" {
+	if s.Entry != "slides.md" || s.Lang != "en" || s.FPS != 24 || s.output != "talk.mp4" || s.RenderWorkers != 1 {
 		t.Fatalf("unexpected settings: %+v", s)
 	}
 	if _, err := parseSettings([]string{"slides.md", "--theme", "biim"}); err == nil {
 		t.Fatal("theme overrides belong in the deck")
+	}
+	if _, err := parseSettings([]string{"slides.md", "--render-workers", "0"}); err == nil {
+		t.Fatal("render workers must be positive")
 	}
 }
 
