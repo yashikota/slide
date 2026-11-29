@@ -1,6 +1,6 @@
 import { createServer, resolveOptions } from '@slidev/cli'
 import { mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, extname, join, relative, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseNotes } from '../../themes/biim/composables/notes.mjs'
@@ -10,7 +10,6 @@ import { encode, sampleRate, synthesize } from './media.mjs'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const usage = `Usage: pnpm video <deck.md> [options]
   --output, -o PATH       MP4 destination (default: <deck>.mp4)
-  --theme kota|biim       Override the deck theme
   --lang ja|en            Narration language (default: deck lang, then ja)
   --voice ID              Aoikane voice (default: aoi or en-alba)
   --aoikane-url URL       Aoikane server (default: http://127.0.0.1:8080)
@@ -26,7 +25,6 @@ async function main() {
     allowPositionals: true,
     options: {
       output: { type: 'string', short: 'o' },
-      theme: { type: 'string' },
       lang: { type: 'string' },
       voice: { type: 'string' },
       'aoikane-url': { type: 'string', default: 'http://127.0.0.1:8080' },
@@ -60,25 +58,15 @@ async function main() {
   if (!Number.isFinite(hold) || hold <= 0 || !Number.isFinite(tail) || tail < 0)
     throw new Error('--hold must be positive and --tail must be non-negative.')
 
-  const themes = { kota: root, biim: join(root, 'themes/biim') }
-  if (values.theme && !Object.hasOwn(themes, values.theme))
-    throw new Error('--theme must be kota or biim.')
-  // Slidev resolves relative theme directories from the Markdown file.
-  const theme = values.theme
-    ? './' + relative(dirname(entry), themes[values.theme]).replaceAll('\\', '/')
-    : undefined
-  const options = await resolveOptions({ entry, theme, routerMode: 'history' }, 'dev')
+  const options = await resolveOptions({ entry, routerMode: 'history' }, 'dev')
   const { config, headmatter } = options.data
   const lang = values.lang ?? headmatter.lang ?? 'ja'
   const language = String(lang).toLowerCase().split('-')[0]
   if (!['ja', 'en'].includes(language))
     throw new Error('Set lang: ja or lang: en, or specify --lang.')
   const voice = values.voice ?? (language === 'en' ? 'en-alba' : 'aoi')
-  const biim = options.themeRoots.some(themeRoot => resolve(themeRoot) === themes.biim)
-  // A deck at the repository root otherwise picks up the root Kota files
-  // as user overrides of the Biim theme.
-  if (biim && resolve(options.userRoot) === resolve(root))
-    options.roots.splice(options.roots.indexOf(options.userRoot), 1)
+  const biimRoot = join(root, 'themes/biim')
+  const biim = options.themeRoots.some(themeRoot => resolve(themeRoot) === biimRoot)
   const height = Math.max(2, Math.round(width / config.aspectRatio / 2) * 2)
   const samplesPerFrame = sampleRate / fps
   const roundTime = frame => Math.round(frame * 1000 / fps)

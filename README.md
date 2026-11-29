@@ -22,8 +22,8 @@ aoikane serve --listen 127.0.0.1:8080
 
 ```sh
 pnpm video example.md -o talk-ja.mp4
-pnpm video examples/biim.md --lang en -o talk-en.mp4
-pnpm video ../carelab/mtg/YYMMDD-XXX/slide-ja.md --theme biim -o talk-biim.mp4
+pnpm video examples/biim.md -o talk-en.mp4
+pnpm video ../carelab/mtg/YYMMDD-XXX/slide-ja.md -o research.mp4
 ```
 
 言語はfrontmatterの `lang: ja` / `lang: en` から読み取る。既定の声は日本語が `aoi`、英語が `en-alba`。`--voice akane` などで変更できる。Aoikaneを別ポートで起動した場合は `--aoikane-url` を指定する。認証を有効にした場合は `AOIKANE_TOKEN` を設定する。`--silent` では音声合成をスキップする。
@@ -45,10 +45,12 @@ Chromiumで通常のスライド表示を開き、`v-click`やページ遷移を
 
 ## テーマを選ぶ
 
-| テーマ | リポジトリの `examples/` 直下に置いた原稿のfrontmatter | 動画での指定 |
-| --- | --- | --- |
-| Kota | `theme: ../` | `--theme kota` |
-| Biim | `theme: ../themes/biim` | `--theme biim` |
+プレビューと動画出力は、どちらも原稿のfrontmatterにある `theme:` を使う。
+
+| テーマ | リポジトリの `examples/` 直下に置いた原稿のfrontmatter |
+| --- | --- |
+| Kota | `theme: ../` |
+| Biim | `theme: ../themes/biim` |
 
 テーマの相対パスは原稿の場所を基準にする。既存のプロジェクトでインストール済みのKotaテーマを使う場合は、従来の `theme: kota` を使える。
 
