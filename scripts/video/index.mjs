@@ -1,16 +1,16 @@
 import { createServer, resolveOptions } from '@slidev/cli'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 import { parseNotes } from '../../themes/biim/composables/notes.mjs'
-import { go, openBrowser, setTime } from './browser.mjs'
+import { captureInterval, go, openBrowser, openPage } from './browser.mjs'
 
 const slidesAhead = 2
 const root = fileURLToPath(new URL('../../', import.meta.url))
 
 async function main() {
-  const { entry, dir, lang: langOverride, voice: voiceOverride, fps, width, holdFrames, silent } = JSON.parse(await readFile(process.argv[2], 'utf8'))
+  const { entry, dir, lang: langOverride, voice: voiceOverride, fps, width, holdFrames, silent, renderWorkers = 1 } = JSON.parse(await readFile(process.argv[2], 'utf8'))
   const options = await resolveOptions({ entry, routerMode: 'history' }, 'dev')
   const { config, headmatter } = options.data
   const lang = langOverride || headmatter.lang || 'ja'
@@ -79,7 +79,7 @@ async function main() {
     if (!slides.length)
       throw new Error('The deck has no enabled slides.')
 
-    // Keep one browser timeline and prefetch a bounded window of narration.
+    // Prefetch a bounded window of narration while planning the timeline.
     const plans = new Map(slides.slice(0, slidesAhead + 1).map((slide, index) => [index, planSpeech(slide)]))
     server = await createServer(options, {
       server: { host: '127.0.0.1', port: 0, watch: null, fs: { allow: dependencyRoots } },
@@ -88,11 +88,13 @@ async function main() {
     await server.listen(0)
     const session = await openBrowser(server, width, height)
     browser = session.browser
-    const { page, cdp } = session
+    const { page } = session
+    const workers = renderWorkers > 1
+      ? createRenderQueue({ browser, server, width, height, dir, roundTime, biim, renderWorkers })
+      : null
 
-    const captures = []
+    const recording = createRecording(dir, 'frame')
     const speech = []
-    let previousImage
     let frame = 0
     for (const [index, slide] of slides.entries()) {
       const { cues, jobs } = plans.get(index)
@@ -103,8 +105,9 @@ async function main() {
         throw new Error(`Slide ${slide.no} has narration at click ${invalid.click}, but only ${clicks} click(s). Add a v-click step or fix the note marker.`)
 
       console.log(`Slide ${index + 1}/${slides.length} · ${clicks - slide.start + 1} state(s)`)
+      const intervals = []
       for (let click = slide.start; click <= clicks; click++) {
-        if (click > slide.start)
+        if (click > slide.start && !workers)
           await go(page, slide.no, click, roundTime(frame), false)
         let count = holdFrames
         const job = jobs.get(click)
@@ -116,31 +119,21 @@ async function main() {
           speech.push({ id: job.id, frame })
         }
         const end = frame + count
-        for (; frame < end; frame++) {
-          const moving = await setTime(page, roundTime(frame))
-          const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
-          if (data !== previousImage) {
-            const name = `frame-${captures.length}.png`
-            await writeFile(join(dir, name), Buffer.from(data, 'base64'))
-            captures.push({ frame, name })
-            previousImage = data
-          }
-          if (!moving && !slide.motion) {
-            const remaining = roundTime(end) - roundTime(frame)
-            if (remaining > 0)
-              await page.clock.fastForward(remaining)
-            frame = end
-            break
-          }
-          await page.clock.runFor(roundTime(frame + 1) - roundTime(frame))
-        }
+        if (workers)
+          intervals.push({ click, start: frame, end })
+        else
+          await captureInterval(session, frame, end, slide.motion, roundTime, recording.capture)
+        frame = end
       }
       plans.delete(index)
       const next = index + slidesAhead + 1
       if (next < slides.length)
         plans.set(next, planSpeech(slides[next]))
+      if (workers)
+        await workers.add({ ...slide, intervals })
     }
 
+    const captures = workers ? await workers.finish() : recording.captures
     await writeFile(join(dir, 'rendered.json'), JSON.stringify({ frames: frame, captures, speech }))
   }
   finally {
@@ -148,6 +141,86 @@ async function main() {
     process.stdin.pause()
     try { await browser?.close() }
     finally { await server?.close() }
+  }
+}
+
+function createRecording(dir, prefix) {
+  const captures = []
+  let previousImage
+  return {
+    captures,
+    async capture(frame, data) {
+      if (data !== previousImage) {
+        const name = `${prefix}-${captures.length}.png`
+        await writeFile(join(dir, name), Buffer.from(data, 'base64'))
+        captures.push({ frame, name })
+        previousImage = data
+      }
+    },
+  }
+}
+
+function createRenderQueue({ browser, server, width, height, dir, roundTime, biim, renderWorkers }) {
+  const active = new Set()
+  const output = []
+  const splitEnds = []
+  let previous
+  let failure
+
+  async function render(slide, predecessor, earlierSplits) {
+    const session = await openPage(browser, server, width, height, predecessor?.no ?? slide.no)
+    const { page } = session
+    try {
+      if (biim && earlierSplits.length) {
+        await page.evaluate(ends => {
+          window.dispatchEvent(new CustomEvent('slidev-video-splits', { detail: ends }))
+        }, earlierSplits)
+      }
+      // Re-create the outgoing slide on this page so Slidev can take its
+      // own transition snapshot. No images are written during the replay.
+      if (predecessor)
+        await play(predecessor, false)
+      const recording = createRecording(dir, `slide-${slide.no}`)
+      await play(slide, !!predecessor, recording.capture)
+      return recording.captures
+    }
+    finally {
+      await page.close()
+    }
+
+    async function play(item, pageChanged, capture) {
+      for (const [index, { click, start, end }] of item.intervals.entries()) {
+        await go(page, item.no, click, roundTime(start), pageChanged && index === 0)
+        await captureInterval(session, start, end, item.motion, roundTime, capture)
+      }
+    }
+  }
+
+  return {
+    async add(slide) {
+      if (active.size >= renderWorkers)
+        await Promise.race(active)
+      if (failure)
+        throw failure
+      const task = render(slide, previous, splitEnds.slice(0, -1)).then(captures => {
+        output[slide.no - 1] = captures
+      }, error => { failure ??= error }).finally(() => active.delete(task))
+      active.add(task)
+      previous = slide
+      splitEnds.push(roundTime(slide.intervals.at(-1).end))
+    },
+    async finish() {
+      await Promise.all(active)
+      if (failure)
+        throw failure
+      const captures = output.flat()
+      for (const [index, capture] of captures.entries()) {
+        const name = `frame-${index}.png`
+        await rename(join(dir, capture.name), join(dir, name))
+        capture.name = name
+      }
+      return captures
+    },
   }
 }
 

@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, watch } from 'vue'
 import { useNav } from '@slidev/client'
-import { elapsed, recordSplit, reset, running, toggle } from './biimTimer'
+import { elapsed, recordSplit, reset, running, splits, toggle } from './biimTimer'
 
 // Slidev の「次へ」のキー(右、下、PageDown、Space)
 const isNextKey = (e: KeyboardEvent) =>
@@ -39,12 +39,20 @@ export function useBiimControls() {
     elapsed.value = (event as CustomEvent<number>).detail
   }
 
+  function restoreVideoSplits(event: Event) {
+    const ends = (event as CustomEvent<number[]>).detail
+    for (const [index, end] of ends.entries())
+      splits[index + 1] = end
+  }
+
   onMounted(() => {
     window.addEventListener('keydown', onKeydown)
     window.addEventListener('slidev-video-time', setVideoTime)
+    window.addEventListener('slidev-video-splits', restoreVideoSplits)
   })
   onBeforeUnmount(() => {
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('slidev-video-time', setVideoTime)
+    window.removeEventListener('slidev-video-splits', restoreVideoSplits)
   })
 }
