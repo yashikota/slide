@@ -86,9 +86,13 @@ export async function setTime(page, milliseconds, keepTimerMoving = true) {
 
 export async function captureInterval({ page, cdp }, start, end, motion, roundTime, capture) {
   for (let frame = start; frame < end; frame++) {
-    const moving = await setTime(page, roundTime(frame), !!capture)
-    if (capture) {
-      const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
+    const { moving, changed } = await setTime(page, roundTime(frame), !!capture)
+    // A frame in which nothing advanced (for example a GIF still showing the
+    // same image) would produce the previous screenshot, which the recorder
+    // drops anyway. Skip the screenshot itself; it dominates export time.
+    // optimizeForSpeed only lowers PNG compression; pixels are unchanged.
+    if (capture && (frame === start || changed || motion)) {
+      const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, optimizeForSpeed: true })
       await capture(frame, data)
     }
     if (!moving && !motion) {
@@ -142,6 +146,8 @@ function installCapture() {
     error: null,
     async sample(time, keepTimerMoving) {
       let moving = false
+      // Whether this sample changed anything a screenshot would show.
+      let changed = false
       for (const item of document.getAnimations()) {
         let state = animations.get(item)
         if (!state && (item.playState === 'running' || item.pending)) {
@@ -155,10 +161,12 @@ function installCapture() {
         const current = state.initial + (time - state.start) * state.rate
         if (current >= end) {
           item.finish()
+          changed = true
         }
         else {
           item.currentTime = current
           moving = true
+          changed = true
         }
       }
 
@@ -173,6 +181,7 @@ function installCapture() {
         }
         svg.setCurrentTime((time - svgStarts.get(svg)) / 1000)
         moving = true
+        changed = true
       }
 
       for (const [img, state] of images) {
@@ -205,6 +214,7 @@ function installCapture() {
           img.removeAttribute('srcset')
           img.src = state.current = state.canvas.toDataURL()
           state.index = frame.index
+          changed = true
           await img.decode()
         }
         moving ||= active
@@ -242,10 +252,12 @@ function installCapture() {
             video.addEventListener('error', failed)
             video.currentTime = offset
           })
+          changed = true
         }
         moving ||= video.loop || elapsed < video.duration
       }))
-      return moving || (keepTimerMoving && !!document.querySelector('.biim-timer'))
+      const timer = keepTimerMoving && !!document.querySelector('.biim-timer')
+      return { moving: moving || timer, changed: changed || timer }
     },
   }
 }
