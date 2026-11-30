@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -115,9 +116,10 @@ type manifest struct {
 	Speech   []speechOffset `json:"speech"`
 	Frames   int            `json:"frames"`
 	Captures []capture      `json:"captures"`
+	Clips    []string       `json:"clips"`
 }
 
-func readManifest(dir string) (manifest, error) {
+func readManifest(dir string, realtime bool) (manifest, error) {
 	var result manifest
 	data, err := os.ReadFile(filepath.Join(dir, "rendered.json"))
 	if err != nil {
@@ -125,6 +127,17 @@ func readManifest(dir string) (manifest, error) {
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
 		return result, err
+	}
+	if realtime {
+		if result.Frames <= 0 || len(result.Clips) == 0 {
+			return result, fmt.Errorf("renderer returned no clips")
+		}
+		for i, name := range result.Clips {
+			if name != fmt.Sprintf("clip-%04d.mp4", i) {
+				return result, fmt.Errorf("renderer returned an invalid clip at index %d", i)
+			}
+		}
+		return result, nil
 	}
 	if result.Frames <= 0 || len(result.Captures) == 0 || result.Captures[0].Frame != 0 {
 		return result, fmt.Errorf("renderer returned no initial frame")
@@ -210,4 +223,24 @@ func writeConcat(path string, fps int, result manifest) error {
 	last := result.Captures[len(result.Captures)-1]
 	fmt.Fprintf(out, "file '%s'\noption framerate %d\n", last.Name, fps)
 	return out.Flush()
+}
+
+// mux joins the real-time clips without re-encoding them and adds the
+// narration track. Each clip already has its planned number of frames.
+func mux(ctx context.Context, s settings, result manifest, audio, output string) error {
+	list := filepath.Join(s.Dir, "clips.ffconcat")
+	var body strings.Builder
+	body.WriteString("ffconcat version 1.0\n")
+	for _, name := range result.Clips {
+		fmt.Fprintf(&body, "file '%s'\n", name)
+	}
+	if err := os.WriteFile(list, []byte(body.String()), 0600); err != nil {
+		return err
+	}
+	return ffmpeg(ctx,
+		"-y", "-f", "concat", "-safe", "0", "-i", list,
+		"-f", "s16le", "-ar", strconv.Itoa(sampleRate), "-ac", "1", "-i", audio,
+		"-map", "0:v", "-map", "1:a", "-c:v", "copy",
+		"-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output,
+	).Run()
 }

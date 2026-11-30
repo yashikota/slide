@@ -27,6 +27,8 @@ type renderJob struct {
 	HoldFrames    int    `json:"holdFrames"`
 	Silent        bool   `json:"silent"`
 	RenderWorkers int    `json:"renderWorkers"`
+	Realtime      bool   `json:"realtime"`
+	Range         string `json:"range,omitempty"`
 }
 
 type settings struct {
@@ -55,6 +57,8 @@ func parseSettings(args []string) (settings, error) {
 	flags.Float64Var(&s.tail, "tail", 0.25, "Pause in seconds after narration")
 	flags.BoolVar(&s.Silent, "silent", false, "Render without calling Aoikane")
 	flags.IntVar(&s.RenderWorkers, "render-workers", 1, "Experimental Chromium render workers (1–8)")
+	flags.BoolVar(&s.Realtime, "realtime", false, "Synthesize all narration first, then record each slide in real time")
+	flags.StringVar(&s.Range, "range", "", "Slides to record with --realtime, e.g. 1,3-5 (default: all)")
 
 	// flag stops at a positional argument. Resume after the deck so flags can
 	// appear on either side of it.
@@ -90,6 +94,12 @@ func parseSettings(args []string) (settings, error) {
 	}
 	if s.RenderWorkers < 1 || s.RenderWorkers > 8 {
 		return s, errors.New("--render-workers must be between 1 and 8")
+	}
+	if s.Realtime && s.RenderWorkers != 1 {
+		return s, errors.New("--render-workers cannot be combined with --realtime")
+	}
+	if s.Range != "" && !s.Realtime {
+		return s, errors.New("--range requires --realtime")
 	}
 	if math.IsNaN(s.hold) || math.IsInf(s.hold, 0) || s.hold <= 0 ||
 		math.IsNaN(s.tail) || math.IsInf(s.tail, 0) || s.tail < 0 {
@@ -139,7 +149,7 @@ func run(ctx context.Context, args []string) error {
 	if err := render(ctx, s, job); err != nil {
 		return err
 	}
-	result, err := readManifest(s.Dir)
+	result, err := readManifest(s.Dir, s.Realtime)
 	if err != nil {
 		return err
 	}
@@ -148,8 +158,14 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	encoded := filepath.Join(s.Dir, "encoded.mp4")
-	fmt.Fprintf(os.Stderr, "Encoding %d frames from %d captures\n", result.Frames, len(result.Captures))
-	if err := encode(ctx, s, result, audioPath, encoded); err != nil {
+	if s.Realtime {
+		fmt.Fprintf(os.Stderr, "Joining %d clips (%d frames)\n", len(result.Clips), result.Frames)
+		err = mux(ctx, s, result, audioPath, encoded)
+	} else {
+		fmt.Fprintf(os.Stderr, "Encoding %d frames from %d captures\n", result.Frames, len(result.Captures))
+		err = encode(ctx, s, result, audioPath, encoded)
+	}
+	if err != nil {
 		return err
 	}
 	if err := os.Rename(encoded, s.output); err != nil {
@@ -184,7 +200,11 @@ func render(ctx context.Context, s settings, job string) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", filepath.Join(root, "scripts", "video", "index.mjs"), job)
+	script := "index.mjs"
+	if s.Realtime {
+		script = "realtime.mjs"
+	}
+	cmd := exec.CommandContext(ctx, "node", filepath.Join(root, "scripts", "video", script), job)
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -208,7 +228,13 @@ func render(ctx context.Context, s settings, job string) error {
 func serveSpeech(ctx context.Context, s settings, out io.Reader, in io.WriteCloser) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	slots := make(chan struct{}, 2)
+	// Real-time mode synthesizes before recording, so one request at a time
+	// keeps the TTS server's memory low without slowing the recording.
+	concurrency := 2
+	if s.Realtime {
+		concurrency = 1
+	}
+	slots := make(chan struct{}, concurrency)
 	var replyMu sync.Mutex
 	var replyErr error
 	reply := json.NewEncoder(in)
