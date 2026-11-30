@@ -29,10 +29,16 @@ type renderJob struct {
 	RenderWorkers int    `json:"renderWorkers"`
 	Realtime      bool   `json:"realtime"`
 	Range         string `json:"range,omitempty"`
+	// RealtimeWorkers is the number of slides recorded at once with --realtime.
+	RealtimeWorkers int `json:"realtimeWorkers"`
+	// CacheDir keeps narration and slide clips between real-time runs.
+	CacheDir string `json:"cacheDir,omitempty"`
+	Rebuild  bool   `json:"rebuild,omitempty"`
 }
 
 type settings struct {
 	renderJob
+	speechWorkers int
 	output  string
 	aoikane string
 	hold    float64
@@ -59,6 +65,9 @@ func parseSettings(args []string) (settings, error) {
 	flags.IntVar(&s.RenderWorkers, "render-workers", 1, "Experimental Chromium render workers (1–8)")
 	flags.BoolVar(&s.Realtime, "realtime", false, "Synthesize all narration first, then record each slide in real time")
 	flags.StringVar(&s.Range, "range", "", "Slides to record with --realtime, e.g. 1,3-5 (default: all)")
+	flags.BoolVar(&s.Rebuild, "rebuild", false, "With --realtime, discard cached narration and clips")
+	flags.IntVar(&s.speechWorkers, "speech-workers", 2, "Slides whose narration is synthesized at once (1–8)")
+	flags.IntVar(&s.RealtimeWorkers, "realtime-workers", 2, "Slides recorded at once with --realtime (1–4)")
 
 	// flag stops at a positional argument. Resume after the deck so flags can
 	// appear on either side of it.
@@ -97,6 +106,15 @@ func parseSettings(args []string) (settings, error) {
 	}
 	if s.Realtime && s.RenderWorkers != 1 {
 		return s, errors.New("--render-workers cannot be combined with --realtime")
+	}
+	if s.speechWorkers < 1 || s.speechWorkers > 8 {
+		return s, errors.New("--speech-workers must be between 1 and 8")
+	}
+	if s.RealtimeWorkers < 1 || s.RealtimeWorkers > 8 {
+		return s, errors.New("--realtime-workers must be between 1 and 8")
+	}
+	if s.Rebuild && !s.Realtime {
+		return s, errors.New("--rebuild requires --realtime")
 	}
 	if s.Range != "" && !s.Realtime {
 		return s, errors.New("--range requires --realtime")
@@ -137,6 +155,19 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer os.RemoveAll(s.Dir)
+	if s.Realtime {
+		// <output dir>/.cache/<output name>/ holds narration and slide clips,
+		// so the next run re-creates only what changed.
+		s.CacheDir = filepath.Join(parent, ".cache", strings.TrimSuffix(filepath.Base(s.output), filepath.Ext(s.output)))
+		if s.Rebuild {
+			if err := os.RemoveAll(s.CacheDir); err != nil {
+				return err
+			}
+		}
+		if err := os.MkdirAll(filepath.Join(s.CacheDir, "audio"), 0755); err != nil {
+			return err
+		}
+	}
 
 	job := filepath.Join(s.Dir, "job.json")
 	payload, err := json.Marshal(s.renderJob)
@@ -152,6 +183,11 @@ func run(ctx context.Context, args []string) error {
 	result, err := readManifest(s.Dir, s.Realtime)
 	if err != nil {
 		return err
+	}
+	if s.Realtime && s.Range == "" {
+		if err := pruneAudio(s); err != nil {
+			return err
+		}
 	}
 	audioPath := filepath.Join(s.Dir, "audio.pcm")
 	if err := assembleAudio(s, result, audioPath); err != nil {
@@ -228,13 +264,7 @@ func render(ctx context.Context, s settings, job string) error {
 func serveSpeech(ctx context.Context, s settings, out io.Reader, in io.WriteCloser) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	// Real-time mode synthesizes before recording, so one request at a time
-	// keeps the TTS server's memory low without slowing the recording.
-	concurrency := 2
-	if s.Realtime {
-		concurrency = 1
-	}
-	slots := make(chan struct{}, concurrency)
+	slots := make(chan struct{}, s.speechWorkers)
 	var replyMu sync.Mutex
 	var replyErr error
 	reply := json.NewEncoder(in)

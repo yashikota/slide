@@ -4,10 +4,11 @@
 // frames. No PNG files are written and the Playwright clock is not mocked.
 import { createServer, resolveOptions } from '@slidev/cli'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { freemem } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +16,8 @@ import { chromium } from 'playwright-chromium'
 import { parseNotes } from '../../themes/biim/composables/notes.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
+// Bump when a change here alters how clips look, to invalidate cached clips.
+const CACHE_VERSION = 'realtime-1'
 
 export function parseRange(range, count) {
   if (!range)
@@ -56,7 +59,7 @@ export function planTimeline(slides, holdFrames) {
 
 async function main() {
   const job = JSON.parse(await readFile(process.argv[2], 'utf8'))
-  const { entry, dir, lang: langOverride, voice: voiceOverride, fps, width, holdFrames, silent, range } = job
+  const { entry, dir, lang: langOverride, voice: voiceOverride, fps, width, holdFrames, silent, range, realtimeWorkers: workers = 1, cacheDir, rebuild } = job
   const options = await resolveOptions({ entry, routerMode: 'history' }, 'dev')
   const { config, headmatter } = options.data
   const lang = langOverride || headmatter.lang || 'ja'
@@ -71,12 +74,13 @@ async function main() {
   if (!all.length)
     throw new Error('The deck has no enabled slides.')
   const slides = parseRange(range, all.length).map(no => {
-    const { frontmatter, note } = all[no - 1]
-    return { no, start: frontmatter.clicksStart ?? 0, cues: parseNotes(note), speech: new Map() }
+    const { frontmatter, note, source } = all[no - 1]
+    return { no, start: frontmatter.clicksStart ?? 0, cues: parseNotes(note), speech: new Map(), raw: source?.raw ?? JSON.stringify(all[no - 1]) }
   })
 
   // 1. Synthesize every narration segment before the browser starts. The CLI
-  // answers with the length of each segment in frames.
+  // answers with the length of each segment in frames and reuses cached
+  // segments whose text and voice did not change.
   const replies = createInterface({ input: process.stdin, terminal: false })
   const pending = new Map()
   replies.on('line', line => {
@@ -109,20 +113,33 @@ async function main() {
         if (error)
           throw new Error(`Slide ${slide.no}, click ${click}: ${error}`)
         slide.speech.set(click, { id: clip.id, frames })
-        console.log(`Narration ${clip.id + 1} · slide ${slide.no}, click ${click} · ${(frames / fps).toFixed(1)} s`)
       }))
     }
     if (clips.length)
       process.stdout.write('slidev-video:speech ' + JSON.stringify({ voice, clips }) + '\n')
   }
-  console.log(`Synthesizing ${waits.length} narration segment(s)`)
+  const synthesisStart = performance.now()
+  console.log(`Preparing ${waits.length} narration segment(s)`)
   await Promise.all(waits)
   replies.close()
   process.stdin.pause()
-  console.log('Narration ready. Aoikane is no longer needed.')
+  console.log(`Narration ready in ${((performance.now() - synthesisStart) / 1000).toFixed(1)} s. Aoikane is no longer needed.`)
 
-  let server, browser
-  try {
+  // 2. Work out which slide clips can be reused. A clip depends on its slide,
+  // the files it references, the deck-wide styles and theme, the slide before
+  // it (the page transition starts there) and its narration lengths.
+  const cache = cacheDir ? createClipCache(cacheDir) : null
+  const deckKey = cache ? await hashDeck(options, { width, height, fps }) : ''
+  for (const slide of slides)
+    slide.key = hash(deckKey, slide.raw, await hashAssets(slide.raw, options.userRoot))
+  const known = cache ? await cache.readClicks() : {}
+  for (const slide of slides) {
+    if (known[slide.key] !== undefined)
+      slide.clicks = known[slide.key]
+  }
+
+  let server, browser, context, url
+  async function openBrowser() {
     server = await createServer(options, {
       server: { host: '127.0.0.1', port: 0, watch: null, fs: { allow: dependencyRoots } },
       cacheDir: join(dir, 'vite'),
@@ -132,71 +149,244 @@ async function main() {
       executablePath: process.env.SLIDEV_CHROMIUM,
       args: ['--disable-features=PaintHolding'],
     })
-    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 })
-    const url = server.resolvedUrls.local[0]
+    // Pages share one context, so they share the HTTP cache.
+    context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
+    url = server.resolvedUrls.local[0]
+  }
+  async function openPage() {
+    const page = await context.newPage()
     await page.goto(new URL(`${slides[0].no}?embedded=true`, url).href, { waitUntil: 'load', timeout: 120_000 })
     await page.waitForFunction(() => !!window.__slidev__?.nav, undefined, { polling: 50, timeout: 30_000 })
+    return page
+  }
 
-    // 2. Visit every slide once at its last click. This compiles each slide in
-    // Vite, decodes its images and counts its clicks, so nothing loads while
-    // recording.
+  try {
+    // 3. Count the clicks of slides that are new or changed.
+    const unknown = slides.filter(slide => slide.clicks === undefined)
+    if (unknown.length) {
+      await openBrowser()
+      const page = await openPage()
+      for (const slide of unknown) {
+        await show(page, slide.no, slide.start, slide.start)
+        slide.clicks = await page.evaluate(() => window.__slidev__.nav.clicksTotal)
+      }
+      await page.close()
+    }
     for (const slide of slides) {
-      await go(page, slide.no, slide.start, true)
-      // v-click elements register their steps after the slide mounts.
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-      slide.clicks = await page.evaluate(() => window.__slidev__.nav.clicksTotal)
-      await go(page, slide.no, slide.clicks)
-      await settle(page, slide.no)
       const invalid = slide.cues.find(cue => cue.click > slide.clicks)
       if (invalid)
         throw new Error(`Slide ${slide.no} has narration at click ${invalid.click}, but only ${slide.clicks} click(s). Add a v-click step or fix the note marker.`)
     }
-    await go(page, slides[0].no, slides[0].start)
-    await settle(page, slides[0].no)
 
     const timeline = planTimeline(slides, holdFrames)
-    console.log(`Recording ${slides.length} slide(s) · ${(timeline.frames / fps).toFixed(1)} s in real time`)
-
-    // 3. Stream the screen. Keep the newest frame; the clip writer repeats it
-    // until Chromium paints something new.
-    const cdp = await page.context().newCDPSession(page)
-    let latest = null
-    cdp.on('Page.screencastFrame', ({ data, sessionId }) => {
-      latest = Buffer.from(data, 'base64')
-      cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+    const files = timeline.clips.map((clip, index) => {
+      const previous = index > 0 ? slides[index - 1] : null
+      const key = hash(slides[index].key, previous ? [previous.key, previous.clicks] : 'first', clip.states.map(state => [state.click, state.frames]))
+      return cache ? cache.clip(key) : join(dir, `clip-${String(index).padStart(4, '0')}.mp4`)
     })
-    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 95, maxWidth: width, maxHeight: height, everyNthFrame: 1 })
-    for (let i = 0; !latest; i++) {
-      if (i > 200)
-        throw new Error('Chromium sent no screencast frame.')
-      await sleep(10)
+    const todo = []
+    for (const [index, file] of files.entries()) {
+      if (!cache || rebuild || !await exists(file))
+        todo.push(index)
+    }
+    console.log(`Clips: ${timeline.clips.length - todo.length} reused, ${todo.length} to record (${(todo.reduce((sum, index) => sum + timeline.clips[index].frames, 0) / fps).toFixed(1)} s of video)`)
+
+    // 4. Record the remaining slides on `workers` pages at once. Each page
+    // streams its screen; the clip writer repeats the newest frame until
+    // Chromium paints something new. A page first shows the previous slide at
+    // its last click, so the clip starts with the same page transition as a
+    // sequential take.
+    if (todo.length) {
+      if (cache)
+        await mkdir(dirname(files[todo[0]]), { recursive: true })
+      if (!browser)
+        await openBrowser()
+      const count = Math.max(1, Math.min(workers, todo.length))
+      const pages = []
+      for (let i = 0; i < count; i++) {
+        const page = await openPage()
+        pages.push({ page, ...await streamScreen(page, width, height) })
+      }
+      console.log(`Recording on ${count} page(s) at once`)
+      let next = 0
+      let done = 0
+      await Promise.all(pages.map(async worker => {
+        while (next < todo.length) {
+          const index = todo[next++]
+          const clip = timeline.clips[index]
+          const previous = index > 0 ? timeline.clips[index - 1] : null
+          const target = worker.page
+          // Decode the slide first, then wait on the previous slide.
+          await show(target, clip.no, clip.states[0].click, clip.states.at(-1).click)
+          if (previous)
+            await show(target, previous.no, previous.states[0].click, previous.states.at(-1).click)
+          else
+            await go(target, clip.no, clip.states[0].click)
+          await worker.fresh()
+          const changes = clip.states.map(({ click, start }, state) => ({
+            frame: start - clip.start,
+            run: () => go(target, clip.no, click, state === 0 && previous?.no !== clip.no),
+          }))
+          if (!previous)
+            changes.shift()
+          const partial = files[index].replace(/\.mp4$/, '.partial.mp4')
+          const late = await recordClip({ file: partial, frames: clip.frames, changes, frame: worker.frame, fps, width, height })
+          await rename(partial, files[index])
+          const free = freemem() / 2 ** 30
+          console.log(`Slide ${clip.no} (${++done}/${todo.length}) · ${clip.states.length} state(s) · ${(clip.frames / fps).toFixed(1)} s · free RAM ${free.toFixed(1)} GB${late > 2 ? ` · ${late} frame(s) repeated to keep real time` : ''}`)
+        }
+      }))
+      for (const worker of pages)
+        await worker.stop()
     }
 
-    const files = []
-    for (const [index, clip] of timeline.clips.entries()) {
-      const file = `clip-${String(index).padStart(4, '0')}.mp4`
-      const previous = index > 0 ? timeline.clips[index - 1].no : null
-      const changes = clip.states.map(({ click, start }, state) => ({
-        frame: start - clip.start,
-        run: () => go(page, clip.no, click, state === 0 && previous !== clip.no),
-      }))
-      // The first slide is already on screen.
-      if (index === 0)
-        changes.shift()
-      const free = freemem() / 2 ** 30
-      console.log(`Slide ${clip.no} (${index + 1}/${timeline.clips.length}) · ${clip.states.length} state(s) · ${(clip.frames / fps).toFixed(1)} s · free RAM ${free.toFixed(1)} GB`)
-      const late = await recordClip({ file: join(dir, file), frames: clip.frames, changes, frame: () => latest, fps, width, height })
-      if (late > 2)
-        console.log(`  ${late} frame(s) were repeated to keep real time`)
-      files.push(file)
+    if (cache) {
+      await cache.writeClicks(Object.fromEntries(slides.map(slide => [slide.key, slide.clicks])), !range)
+      // A partial deck leaves the other slides' clips in place.
+      if (!range)
+        await cache.prune(files)
     }
-    await cdp.send('Page.stopScreencast')
     await writeFile(join(dir, 'rendered.json'), JSON.stringify({ frames: timeline.frames, speech: timeline.speech, clips: files }))
   }
   finally {
     try { await browser?.close() }
     finally { await server?.close() }
   }
+}
+
+function hash(...parts) {
+  const digest = createHash('sha256')
+  for (const part of parts)
+    digest.update(typeof part === 'string' ? part : JSON.stringify(part)).update('\0')
+  return digest.digest('hex').slice(0, 32)
+}
+
+async function exists(file) {
+  try {
+    await access(file)
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
+const fileHashes = new Map()
+async function hashFile(file) {
+  if (!fileHashes.has(file))
+    fileHashes.set(file, readFile(file).then(data => hash(data.toString('base64')), () => 'missing'))
+  return fileHashes.get(file)
+}
+
+async function hashTree(base, skip = new Set(['node_modules', '.git', 'out', 'dist', '.cache'])) {
+  const entries = []
+  async function walk(folder) {
+    let items
+    try { items = await readdir(folder, { withFileTypes: true }) }
+    catch { return }
+    for (const item of items.sort((a, b) => a.name.localeCompare(b.name))) {
+      const path = join(folder, item.name)
+      if (item.isDirectory()) {
+        if (!skip.has(item.name))
+          await walk(path)
+      }
+      else if (item.isFile()) {
+        entries.push([relative(base, path), await hashFile(path)])
+      }
+    }
+  }
+  await walk(base)
+  return hash(entries)
+}
+
+// Everything outside the slide text that changes how slides look.
+async function hashDeck(options, size) {
+  const deck = options.userRoot
+  const parts = [CACHE_VERSION, size, options.data.headmatter]
+  for (const name of ['style.css', 'slide-bottom.vue', 'global-top.vue', 'global-bottom.vue', 'uno.config.ts', 'vite.config.ts'])
+    parts.push(name, await hashFile(join(deck, name)))
+  for (const folder of ['setup', 'components', 'layouts', 'styles'])
+    parts.push(folder, await hashTree(join(deck, folder)))
+  for (const theme of options.themeRoots)
+    parts.push(await hashTree(theme))
+  return hash(...parts)
+}
+
+// Files a slide references with src/href or Markdown images. Paths that start
+// with / come from the deck's public folder.
+async function hashAssets(raw, deck) {
+  const refs = new Set()
+  for (const match of raw.matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']|!\[[^\]]*\]\(\s*<?([^)\s>]+)/g))
+    refs.add(match[1] ?? match[2])
+  const parts = []
+  for (const ref of [...refs].sort()) {
+    if (/^[a-z]+:/i.test(ref) || ref.startsWith('#'))
+      continue
+    const clean = decodeURI(ref.replace(/[?#].*$/, ''))
+    const file = clean.startsWith('/') ? join(deck, 'public', clean) : join(deck, clean)
+    parts.push(ref, await hashFile(file))
+  }
+  return hash(parts)
+}
+
+function createClipCache(folder) {
+  const clips = join(folder, 'clips')
+  const clicksFile = join(folder, 'clicks.json')
+  return {
+    clip: key => join(clips, `${key}.mp4`).replaceAll('\\', '/'),
+    async readClicks() {
+      try { return JSON.parse(await readFile(clicksFile, 'utf8')) }
+      catch { return {} }
+    },
+    async writeClicks(current, replace) {
+      await mkdir(clips, { recursive: true })
+      const merged = replace ? current : { ...await this.readClicks(), ...current }
+      await writeFile(clicksFile, JSON.stringify(merged))
+    },
+    async prune(used) {
+      const keep = new Set(used.map(file => basename(file)))
+      for (const name of await readdir(clips).catch(() => [])) {
+        if (!keep.has(name))
+          await rm(join(clips, name), { force: true })
+      }
+    },
+  }
+}
+
+async function streamScreen(page, width, height) {
+  const cdp = await page.context().newCDPSession(page)
+  let latest = null
+  cdp.on('Page.screencastFrame', ({ data, sessionId }) => {
+    latest = Buffer.from(data, 'base64')
+    cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+  })
+  const start = () => cdp.send('Page.startScreencast', { format: 'jpeg', quality: 95, maxWidth: width, maxHeight: height, everyNthFrame: 1 })
+  await start()
+  // Wait until the stream shows the current state. Restarting the screencast
+  // makes Chromium send the current screen even when nothing moves.
+  async function fresh() {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await cdp.send('Page.stopScreencast')
+    latest = null
+    await start()
+    for (let i = 0; !latest; i++) {
+      if (i > 400)
+        throw new Error('Chromium sent no screencast frame.')
+      await sleep(10)
+    }
+    await sleep(200)
+  }
+  return { frame: () => latest, fresh, stop: () => cdp.send('Page.stopScreencast').catch(() => {}) }
+}
+
+// Open a slide at its first click, let its v-click steps register, then go
+// to `click`. A page that never showed the slide only knows its clicks after
+// it mounts.
+async function show(page, slide, first, click) {
+  await go(page, slide, first, true)
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  if (click !== first)
+    await go(page, slide, click, true)
 }
 
 async function go(page, slide, click, pageChanged = false) {
