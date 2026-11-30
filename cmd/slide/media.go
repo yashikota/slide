@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -63,7 +67,60 @@ func clipPath(dir string, id int) string {
 	return filepath.Join(dir, fmt.Sprintf("speech-%d.pcm", id))
 }
 
+var usedAudio sync.Map
+
+// audioKey names a cached narration segment. Clear the cache with --rebuild
+// after changing the Aoikane model or version.
+func audioKey(s settings, voice, text string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%g\x00%d", voice, text, s.FPS, s.tail, s.HoldFrames)))
+	return hex.EncodeToString(sum[:16])
+}
+
 func prepareClip(ctx context.Context, s settings, voice string, clip speechClip) (int, error) {
+	if s.CacheDir == "" {
+		return synthesizeClip(ctx, s, voice, clip)
+	}
+	cached := filepath.Join(s.CacheDir, "audio", audioKey(s, voice, clip.Text)+".pcm")
+	usedAudio.Store(filepath.Base(cached), true)
+	if data, err := os.ReadFile(cached); err == nil {
+		bytesPerFrame := sampleRate / s.FPS * 2
+		if len(data)%bytesPerFrame == 0 && len(data) > 0 {
+			return len(data) / bytesPerFrame, os.WriteFile(clipPath(s.Dir, clip.ID), data, 0600)
+		}
+	}
+	frames, err := synthesizeClip(ctx, s, voice, clip)
+	if err != nil {
+		return 0, err
+	}
+	data, err := os.ReadFile(clipPath(s.Dir, clip.ID))
+	if err != nil {
+		return 0, err
+	}
+	partial := cached + ".partial"
+	if err := os.WriteFile(partial, data, 0644); err != nil {
+		return 0, err
+	}
+	return frames, os.Rename(partial, cached)
+}
+
+// pruneAudio deletes cached narration that the deck no longer uses.
+func pruneAudio(s settings) error {
+	folder := filepath.Join(s.CacheDir, "audio")
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if _, ok := usedAudio.Load(entry.Name()); !ok {
+			if err := os.Remove(filepath.Join(folder, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func synthesizeClip(ctx context.Context, s settings, voice string, clip speechClip) (int, error) {
 	pcm, err := synthesize(ctx, s.aoikane, voice, clip.Text)
 	if err != nil {
 		return 0, err
@@ -115,9 +172,10 @@ type manifest struct {
 	Speech   []speechOffset `json:"speech"`
 	Frames   int            `json:"frames"`
 	Captures []capture      `json:"captures"`
+	Clips    []string       `json:"clips"`
 }
 
-func readManifest(dir string) (manifest, error) {
+func readManifest(dir string, realtime bool) (manifest, error) {
 	var result manifest
 	data, err := os.ReadFile(filepath.Join(dir, "rendered.json"))
 	if err != nil {
@@ -125,6 +183,17 @@ func readManifest(dir string) (manifest, error) {
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
 		return result, err
+	}
+	if realtime {
+		if result.Frames <= 0 || len(result.Clips) == 0 {
+			return result, fmt.Errorf("renderer returned no clips")
+		}
+		for i, name := range result.Clips {
+			if !filepath.IsAbs(name) && name != fmt.Sprintf("clip-%04d.mp4", i) {
+				return result, fmt.Errorf("renderer returned an invalid clip at index %d", i)
+			}
+		}
+		return result, nil
 	}
 	if result.Frames <= 0 || len(result.Captures) == 0 || result.Captures[0].Frame != 0 {
 		return result, fmt.Errorf("renderer returned no initial frame")
@@ -210,4 +279,24 @@ func writeConcat(path string, fps int, result manifest) error {
 	last := result.Captures[len(result.Captures)-1]
 	fmt.Fprintf(out, "file '%s'\noption framerate %d\n", last.Name, fps)
 	return out.Flush()
+}
+
+// mux joins the real-time clips without re-encoding them and adds the
+// narration track. Each clip already has its planned number of frames.
+func mux(ctx context.Context, s settings, result manifest, audio, output string) error {
+	list := filepath.Join(s.Dir, "clips.ffconcat")
+	var body strings.Builder
+	body.WriteString("ffconcat version 1.0\n")
+	for _, name := range result.Clips {
+		fmt.Fprintf(&body, "file '%s'\n", strings.ReplaceAll(filepath.ToSlash(name), "'", `'\''`))
+	}
+	if err := os.WriteFile(list, []byte(body.String()), 0600); err != nil {
+		return err
+	}
+	return ffmpeg(ctx,
+		"-y", "-f", "concat", "-safe", "0", "-i", list,
+		"-f", "s16le", "-ar", strconv.Itoa(sampleRate), "-ac", "1", "-i", audio,
+		"-map", "0:v", "-map", "1:a", "-c:v", "copy",
+		"-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output,
+	).Run()
 }

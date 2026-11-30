@@ -60,6 +60,30 @@ Chromiumで通常のスライド表示を開き、`v-click`やページ遷移を
 
 原稿に `v-motion` があるページでは、全フレームでタイマーと `requestAnimationFrame` を進める。CanvasやVue部品内の独自アニメーションにも同じ処理を適用するには、ページに `video-motion: true` を置く。Vue部品から動画の経過時間を直接使う場合は、`window` の `slidev-video-time` イベントの `detail` でミリ秒を読める。外部iframe、CSS背景のアニメーションGIF、外部入力に依存するアニメーションは対応範囲外。静止区間では画像を再利用するので、読み上げと同じ長さだけブラウザーを動かす必要はない。
 
+### 実時間で録画する
+
+```sh
+pnpm slide export --video --realtime ../carelab/mtg/YYMMDD-XXX/slide-ja.md --voice KotonohaAoi_ns_48
+pnpm slide export --video --realtime slides.md --range 3,5-8 -o part.mp4
+AOIKANE_MAX_RENDERS=4 aoikane serve --listen 127.0.0.1:8080   # 並列合成する場合
+pnpm slide export --video --realtime slides.md --realtime-workers 6 --speech-workers 4
+```
+
+上のフレーム単位の描画は、GIFなどが動くページで全フレームのPNGを書き出すので、ディスクとメモリを多く使う。`--realtime` ではPNGを書き出さず、ブラウザーの画面をそのままFFmpegへ流す。
+
+1. 先に全ページの読み上げを合成する。`--speech-workers` (既定2) 枚分を同時に合成する。ノートを `[click]` で区切り、k番目の区間をk回クリックした後に読む。区間の長さは読み上げと余韻の合計、無音のクリックは `--hold`
+2. 合成が終わるとログに `Narration ready` と出る。録画中はAoikaneを使わないので、ここで止めてよい
+3. 録画の前に各ページを最後のクリックまで一度表示し、Viteの変換と画像の読み込みを済ませ、クリック数を数える
+4. ページごとにChromiumを通常の速度で動かし、画面をJPEGでFFmpegへ流してH.264のクリップにする。予定の時刻にクリックを進める。`--realtime-workers` (既定2、最大8) 枚を別々のタブで同時に録画する。各タブは前のページの最後のクリックを表示してから録画を始めるので、ページ遷移も順に撮った場合と同じになる
+5. 書き込みが遅れたときは直前の画面を繰り返し、クリップのフレーム数を予定どおりに保つ。そのため音声とクリックの時刻はずれない
+6. クリップを再エンコードせずにつなぎ、読み上げを重ねて固定フレームレートのMP4にする
+
+GIF、CSSアニメーション、動画は、ブラウザーでの実際の再生をそのまま記録する。録画には、動画の長さを `--realtime-workers` で割った程度の時間がかかる。`--range` は録画するページの番号(表紙を1とする)で、試し撮りに使う。Biimのタイマーとスプリットは動画の時刻に合わせないので、Biimではフレーム単位の描画を使う。
+
+読み上げとページのクリップは `<出力先>/.cache/<出力名>/` に残る。次の実行では、文やページが変わったものだけを作り直し、残りは再利用してつなぎ直す。ページのクリップは、ページの原稿、参照する画像などのファイル、デッキ全体のCSS・テーマ、直前のページ、読み上げの長さが同じなら再利用する。使われなくなった断片は削除する (`--range` のときは削除しない)。Aoikaneを更新したときやキャッシュを捨てたいときは `--rebuild` を付ける。
+
+Aoikaneが声の名前 `aoi` を受け付けない場合は、`--voice KotonohaAoi_ns_48` のようにIDで指定する。IDは `curl http://127.0.0.1:8080/v1/voices` で確認できる。
+
 ## テーマを選ぶ
 
 プレビューと動画出力は、どちらも原稿のfrontmatterにある `theme:` を使う。

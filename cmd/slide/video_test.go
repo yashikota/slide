@@ -64,3 +64,19 @@ func TestAssembleAudioKeepsSpeechOffsets(t *testing.T) {
 		t.Fatalf("PCM differs from the expected speech and silence at frame offsets (length %d, want %d)", len(got), len(want))
 	}
 }
+
+func TestParseRealtimeSettings(t *testing.T) {
+	s, err := parseSettings([]string{"slides.md", "--realtime", "--range", "2,4-5"})
+	if err != nil || !s.Realtime || s.Range != "2,4-5" || s.RealtimeWorkers != 2 {
+		t.Fatalf("unexpected real-time settings: %+v, %v", s, err)
+	}
+	if _, err := parseSettings([]string{"slides.md", "--range", "1"}); err == nil {
+		t.Fatal("--range needs --realtime")
+	}
+	if _, err := parseSettings([]string{"slides.md", "--realtime", "--render-workers", "2"}); err == nil {
+		t.Fatal("real-time mode records with one browser page")
+	}
+	if _, err := parseSettings([]string{"slides.md", "--realtime", "--realtime-workers", "9"}); err == nil {
+		t.Fatal("at most eight real-time workers")
+	}
+}
